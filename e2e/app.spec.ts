@@ -169,6 +169,7 @@ test.describe('Content Security Policy', () => {
       'Simulate Interactive Git Merge Conflict',
       'Open DevOps Trophy Room',
       'Open Settings',
+      'Open Saved Labs',
       'Open Guided Tutorial Tour',
     ]) {
       const button = page.getByTitle(title)

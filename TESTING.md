@@ -12,7 +12,9 @@
 | Unit | Vitest | 53 | Pure rules: Git engine, terminal parser, levels/trophies. Milliseconds, pinpoints the broken rule. |
 | Hook / component | Vitest + React Testing Library | 30 | Team rules (protected `main`, CI gate, PRs, conflicts), the pipeline, each dialog, driven by role and label like a user. |
 | Integration | Vitest + RTL, whole `<App />` | 19 | Journeys through the real lab state: terminal → graph → pipeline → PR. Most are regression tests of real bugs. |
-| End-to-end | Playwright in 3 engines: Chromium (desktop + Android), WebKit (iPhone), Firefox | 10 | What only a real browser shows: layout, fonts, CSP enforcement, nginx headers, the full quality-gate journey. Every browser on an iPhone is WebKit, so Safari bugs show up here. |
+| Saved labs (frontend) | Vitest + RTL, whole `<App />`, in-memory stand-in of the API | 10 | Save → share link → another browser sees the same graph; rename/delete; a 502 or network error shows a message and the lab keeps working. |
+| API (backend) | Vitest + supertest, real Express + in-memory SQLite (`server/test`) | 46 | The REST API without mocks: the CRUD journey, who may do what (401/403/404), boundaries, rate limit, and the validator that decides what may be stored. |
+| End-to-end | Playwright in 3 engines: Chromium (desktop + Android), WebKit (iPhone), Firefox | 12 | What only a real browser shows: layout, fonts, CSP enforcement, nginx headers, the full quality-gate journey, and the whole stack browser → nginx → API → SQLite. Every browser on an iPhone is WebKit, so Safari bugs show up here. |
 
 Every file starts with a `WHY:` comment that names the risk it protects.
 
@@ -63,6 +65,22 @@ Every file starts with a `WHY:` comment that names the risk it protects.
 10. **Robustness**: `progress.test.ts`, `gitRules.test.tsx`
     - **What:** corrupted data in `localStorage` starts from zero instead of crashing, and invalid Git operations are logged as errors instead of throwing.
 
+11. **The full stack (E2E)**: `e2e/labs.spec.ts`
+    - **What:** make a commit, save the lab, copy its share link, and open it in a **new browser context** (a different visitor): the same graph appears, and the visitor can't see the lab in their own list. Then the owner renames and deletes it.
+    - **Why it matters:** the only test that crosses every layer: React → nginx `/api` proxy (real CSP) → Express → SQLite. In CI it runs against the two production images on a private Docker network, like on the server.
+
+12. **Who may do what (API)**: `server/test/labs.api.test.ts`
+    - **What:** a stranger can open a share link but gets **403** for rename and delete; no token is **401**; an unknown id is **404**.
+    - **Why it matters:** this is the security model of the backend. The tests check both sides: the owner *can*, the stranger *can't*.
+
+13. **API boundaries and equivalence classes**: `server/test/labs.api.test.ts`, `server/test/validate.test.ts`
+    - **What:** names of 0 / 1 / 60 / 61 characters; the 50th lab is accepted, the 51st is **409**; a body over 100 kB is **413**; broken JSON is **400** without a stack trace; after 3 writes a 4th one is **429**. The validator has one test per kind of bad input (unknown parent, HEAD pointing nowhere, a non-hex color, a `__proto__` branch...).
+    - **Why it matters:** a saved lab is opened in *other people's* browsers, so the server must never store a broken or hostile graph.
+
+14. **Graceful degradation**: `src/test/savedLabs.test.tsx`
+    - **What:** when nginx answers 502 (API container down) or the network fails, the dialog explains it and the lab still commits normally.
+    - **Why it matters:** the backend is optional for the core app. A backend outage must not become a frontend outage.
+
 ## Proof that the tests are meaningful: mutation testing
 
 ```bash
@@ -89,6 +107,6 @@ Version 1.6.0 had 162 Vitest tests. A review against the rule above removed or m
 - **AAA** (Arrange, Act, Assert) in every test.
 - **Queries by role and label** (`getByRole('button', { name: … })`), never CSS classes, so the tests also check accessibility.
 - **Fake timers** for the pipeline, so tests are fast and deterministic (no flakiness).
-- **Mocks only at real boundaries:** the confetti canvas, which jsdom does not have. Nothing of our own logic is mocked.
+- **Mocks only at real boundaries:** the confetti canvas, which jsdom does not have, and `fetch` in the frontend Saved labs tests (an in-memory stand-in with the API's routes and status codes). The API itself is tested with no mocks at all: real Express, real SQLite in memory.
 - **Regression tests are proven** red on the old code before the fix is merged.
-- **In CI:** lint → typecheck → Vitest with coverage thresholds → `npm audit` → build → Docker image → Trivy → Playwright against the exact image that will be deployed.
+- **In CI:** frontend (lint → typecheck → Vitest with coverage thresholds → `npm audit` → build) and API (lint → typecheck → Vitest + supertest with coverage thresholds → `npm audit`) in parallel → both Docker images → Trivy → Playwright against the exact images that will be deployed.

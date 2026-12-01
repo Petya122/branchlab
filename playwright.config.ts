@@ -30,12 +30,23 @@ export default defineConfig({
     { name: 'iphone', use: { ...devices['iPhone 15'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
   ],
+  // Locally: the API (with a throwaway database) plus `vite preview`, which
+  // proxies /api to it like nginx does in production.
   webServer: externalBaseURL
     ? undefined
-    : {
-        command: 'npm run build && npm run preview -- --port 4173 --strictPort',
-        url: baseURL,
-        reuseExistingServer: !process.env.CI,
-        timeout: 120_000,
-      },
+    : [
+        {
+          command: 'npm --prefix server start',
+          url: 'http://localhost:3000/api/health',
+          env: { PORT: '3000', DB_PATH: 'data/e2e.db' },
+          reuseExistingServer: !process.env.CI,
+          timeout: 30_000,
+        },
+        {
+          command: 'npm run build && npm run preview -- --port 4173 --strictPort',
+          url: baseURL,
+          reuseExistingServer: !process.env.CI,
+          timeout: 120_000,
+        },
+      ],
 })

@@ -7,6 +7,34 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-01
+
+BranchLab gets a backend: a REST API that saves labs on the server, with share links.
+
+### Added
+- **Saved labs:** save the current lab under a name, list your saved labs, open, rename and
+  delete them (new folder button in the navbar). Each lab has a **share link**
+  (`branchlab.tech/?lab=<id>`) that opens the same Git graph in any browser. No account: the
+  browser keeps a random anonymous token and only the owner can rename or delete.
+- **Backend API** in `server/`: Node.js 26 + Express 5, TypeScript run directly by Node,
+  SQLite (`node:sqlite`) on the `branchlab_data` volume. Strict validation of every saved lab,
+  per-browser limit of 50 labs, 100 kB body limit, rate limit on writes, JSON errors without stack
+  traces.
+- **Second container:** nginx forwards `/api/*` to the API over a new internal Docker network
+  (`branchlab_backend`); the API has no published port and no internet access. If the API is
+  down, the site still loads and only Saved labs reports it.
+- **CI/CD:** a parallel *API Lint, Test & Audit* job (oxlint, tsc, Vitest + supertest with
+  coverage thresholds, npm audit); both images are Trivy-scanned and pushed to GHCR
+  (`branchlab-api`); Playwright runs against both containers; the deploy waits for both to be
+  healthy and the smoke test also checks `/api/health`. Dependabot watches `server/` too.
+- **Tests:** 46 API tests, 10 frontend Saved labs tests and a full-stack E2E test (share link
+  opened by a second browser) in all four browser projects.
+
+### Changed
+- Rolling back to a tag older than 1.7.0 swaps only the frontend and keeps the running API.
+- The API image ships without npm: the npm bundled with the Node base image contains packages
+  that Trivy flags (undici, brace-expansion), and the API never runs it.
+
 ## [1.6.2] - 2026-11-21
 
 Cross-browser testing and server fixes: four browsers in CI, plus three real problems they and a
@@ -269,7 +297,8 @@ First versioned release. Production runs on Oracle Cloud at https://branchlab.te
 - Deprecated `X-XSS-Protection` header.
 - Routes for the retired lecture4 demo stack.
 
-[Unreleased]: https://github.com/Petya122/branchlab/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/Petya122/branchlab/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/Petya122/branchlab/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/Petya122/branchlab/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/Petya122/branchlab/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/Petya122/branchlab/compare/v1.5.1...v1.6.0

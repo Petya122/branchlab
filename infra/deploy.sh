@@ -10,12 +10,22 @@ set -euo pipefail
 TAG="${1:?usage: infra/deploy.sh <image-tag>}"
 cd "$(dirname "$0")/.."
 
-echo "==> Deploying ghcr.io/petya122/branchlab:${TAG}"
-# Pin the tag in .env so a manual `docker compose up -d` keeps the same version.
-echo "IMAGE_TAG=${TAG}" > .env
+echo "==> Deploying BranchLab ${TAG} (frontend + API)"
+# The API image exists from 1.7.0 on. Rolling back to an older tag swaps only
+# the frontend and keeps the API version that is running now.
+API_TAG="$TAG"
+if ! docker manifest inspect "ghcr.io/petya122/branchlab-api:${TAG}" >/dev/null 2>&1; then
+  running=$(docker inspect --format '{{.Config.Image}}' branchlab_api 2>/dev/null || true)
+  API_TAG="${running##*:}"
+  API_TAG="${API_TAG:-latest}"
+  echo "No API image for ${TAG}; keeping branchlab-api:${API_TAG}" >&2
+fi
+# Pin the tags in .env so a manual `docker compose up -d` keeps the same versions.
+printf 'IMAGE_TAG=%s\nAPI_IMAGE_TAG=%s\n' "$TAG" "$API_TAG" > .env
 
-docker compose pull branchlab
-docker compose up -d --no-build --wait --wait-timeout 120 branchlab
+docker compose pull branchlab api
+# --wait: fail the deploy unless both containers report healthy
+docker compose up -d --no-build --wait --wait-timeout 120 branchlab api
 
 echo "==> Updating Arcane (version pinned in infra/arcane/compose.yml)"
 docker compose -f infra/arcane/compose.yml up -d

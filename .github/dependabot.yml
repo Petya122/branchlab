@@ -10,7 +10,9 @@ updates:
   # npm packages: minor + patch updates grouped into one weekly PR,
   # major updates arrive as separate PRs so they can be reviewed one by one.
   - package-ecosystem: npm
-    directory: /
+    directories:
+      - /         # frontend
+      - /server   # API
     schedule:
       interval: weekly
       day: monday
@@ -40,9 +42,11 @@ updates:
     commit-message:
       prefix: ci(deps)
 
-  # Base images in the Dockerfile (node, nginx)
+  # Base images in the Dockerfiles (node, nginx; server/ is the API)
   - package-ecosystem: docker
-    directory: /
+    directories:
+      - /
+      - /server
     schedule:
       interval: weekly
       day: monday

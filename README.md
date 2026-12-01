@@ -30,17 +30,19 @@
    - Defending the CI quality gate (starts with a failing test).
    - Feature release into `develop`, and a GitHub Flow pull request.
 4. **Lab terminal:** `git status`, `git log`, `git branch`, `git commit`, `git checkout`/`git switch`, `git merge`, `run pipeline`.
+5. **Saved labs (backend):** save the current lab on the server, list, rename and delete your saved labs, and share one with a link (`branchlab.tech/?lab=<id>`) that opens the same Git graph in any browser. No account needed.
 
 ---
 
 ## 🛠️ Technology Stack
 
-- **Frontend:** React 19 + Vite (TypeScript)
+- **Frontend:** React 19 + Vite (TypeScript), served by Nginx
+- **Backend:** Node.js 26 + Express 5 REST API (TypeScript run directly by Node), SQLite (`node:sqlite`) on a Docker volume ([`server/`](server/))
 - **Styling:** Custom Vanilla CSS design system with CSS variables, obsidian dark mode, glowing branch rails, and glassmorphic cards.
-- **Testing:** Vitest + React Testing Library + `@testing-library/jest-dom`
+- **Testing:** Vitest + React Testing Library + `@testing-library/jest-dom`; API: Vitest + supertest; E2E: Playwright
 - **Icons & Effects:** `lucide-react`, `canvas-confetti`
 - **CI/CD Automation:** GitHub Actions (`.github/workflows/ci.yml`)
-- **Container Registry:** GitHub Container Registry (`ghcr.io/petya122/branchlab`)
+- **Container Registry:** GitHub Container Registry (`ghcr.io/petya122/branchlab` + `ghcr.io/petya122/branchlab-api`)
 - **Hosting & DNS:** Oracle Cloud Infrastructure (OCI) Linux VM (Ampere ARM64): Caddy (automatic HTTPS) in front of an Nginx container on `branchlab.tech`
 
 ---
@@ -51,22 +53,26 @@
 
 ```bash
 npm install
+npm --prefix server install   # the API has its own package
 ```
 
 ### 2. Run Local Development Server
 
 ```bash
-npm run dev
+npm run dev:api   # terminal 1: the API on :3000 (database in server/data/)
+npm run dev       # terminal 2: the frontend on :5173, proxies /api to :3000
 ```
 
-Open `http://localhost:5173` to explore the interactive dashboard.
+Open `http://localhost:5173` to explore the interactive dashboard. Without the API the lab works
+fully; only Saved labs reports that it is unavailable.
 
 ### 3. Run Automated Tests
 
 ```bash
 npm run test:run        # unit + integration tests (Vitest, jsdom)
 npm run test:coverage   # same, with a coverage report in coverage/index.html
-npm run test:e2e        # browser tests (Playwright); first time: npx playwright install chromium
+npm run test:e2e        # browser tests (Playwright, starts the API too); first time: npx playwright install chromium
+npm --prefix server run test:run   # API tests (Vitest + supertest, in-memory SQLite)
 ```
 
 ### 4. Typecheck & Production Build
@@ -82,7 +88,7 @@ npm run build
 # One-time: the shared network that Caddy and the apps use
 docker network create proxy
 
-# Build and run the app container locally (served on the proxy network)
+# Build and run both containers locally: frontend (nginx) + API
 docker compose up -d --build
 
 # View container logs
@@ -105,9 +111,10 @@ What we test and **why** (and what we deliberately don't): see **[TESTING.md](TE
 | **Integration Tests** | `@testing-library/react`     | The whole lab driven like a student: CI quality gate, branch protection, dialogs; mostly regression tests of real bugs |
 | **Coverage**        | `@vitest/coverage-v8`          | ~91% lines; CI fails below the thresholds in `vite.config.ts`, report shown in the job summary |
 | **Mutation check**  | `python scripts/mutation-check.py` | Injects 10 realistic bugs one by one; the suite must catch all of them (10/10) |
-| **E2E Tests**       | **Playwright** (Chromium desktop + Android, WebKit/iPhone, Firefox) | Real browser against the production Docker image: the quality-gate journey (red CI blocks the PR, green merges it), layout at 1280px and on phones, zero CSP violations, no third-party requests, security headers |
+| **API Tests**       | `vitest` + `supertest`         | The REST API with a real in-memory SQLite: the CRUD journey, ownership (401/403/404), boundaries (name length, 50 labs, 100 kB → 413), rate limit (429), input validation |
+| **E2E Tests**       | **Playwright** (Chromium desktop + Android, WebKit/iPhone, Firefox) | Real browser against the production Docker images (nginx + API): the quality-gate journey (red CI blocks the PR, green merges it), a saved lab opened by another visitor through its share link, layout at 1280px and on phones, zero CSP violations, no third-party requests, security headers |
 | **Lint**            | `oxlint`                       | React hooks rules and TypeScript lint, warnings fail the build             |
-| **Security**        | `npm audit` + **Trivy**        | Vulnerable npm dependencies and image (OS + library) CVEs                  |
+| **Security**        | `npm audit` + **Trivy**        | Vulnerable npm dependencies (frontend + API) and CVEs in both images (OS + library) |
 | **CI Automation**   | **GitHub Actions**             | Automated validation on every `push` and `pull_request` to `main`          |
 | **Deployment**      | **GHCR + OCI + Caddy**         | Versioned ARM64 image, health-checked deploy, smoke test on `branchlab.tech` |
 
@@ -126,6 +133,8 @@ flowchart LR
 
     subgraph vm[OCI VM - Oracle Linux, ARM64]
         caddy[Caddy :80/:443<br/>automatic HTTPS] -->|proxy network| app[branchlab_app<br/>Nginx + static build]
+        app -->|/api/* - internal backend network| api[branchlab_api<br/>Express REST API]
+        api --> db[(SQLite<br/>branchlab_data volume)]
         caddy -->|forward_auth| tinyauth[tinyauth<br/>password + TOTP]
         caddy --> arcane[Arcane]
         caddy --> codeblue[codeblue-backend]
@@ -133,6 +142,30 @@ flowchart LR
 
     user((Browser)) -->|https://branchlab.tech| caddy
 ```
+
+### Backend: the Saved labs API
+
+The frontend calls `/api/...` on its own origin. Nginx forwards it to the API container over the
+internal `branchlab_backend` Docker network (the same pattern as `proxy_pass http://backend:4000`
+in the course), so there is no CORS and the API has no public port. The API network is
+`internal: true`: the API can't even reach the internet.
+
+| Method | Path | What it does | Status codes |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Health check (Docker `HEALTHCHECK`, deploy smoke test) | 200 |
+| `GET` | `/api/labs` | This browser's saved labs, newest first | 200, 401 |
+| `POST` | `/api/labs` | Save a lab `{ name, model, state }` | 201, 400, 401, 409 (50 labs), 413 (> 100 kB), 429 |
+| `GET` | `/api/labs/:id` | Open a lab (public: this is the share link) | 200, 404 |
+| `PATCH` | `/api/labs/:id` | Rename `{ name }` (owner only) | 200, 400, 401, 403, 404, 429 |
+| `DELETE` | `/api/labs/:id` | Delete (owner only) | 204, 401, 403, 404, 429 |
+
+- **No accounts:** the browser creates a random UUID once and sends it as `X-Owner-Token`. The
+  server stores only its SHA-256 hash, so labs belong to "this browser" without personal data.
+- **Untrusted input:** a lab is shown to other visitors, so the server rebuilds it from known
+  fields only and checks every reference (branches and HEAD point to existing commits, parents
+  exist, hex colors only, valid branch names).
+- **Graceful degradation:** nginx resolves the API at request time, so if the API container is
+  down the site still loads and works; only Saved labs says it is unavailable (`/api` → 502).
 
 ### Branch workflow
 
@@ -150,8 +183,8 @@ git push -u origin feat/my-change
 
 | Step | What happens |
 | :--- | :--- |
-| Merge to `main` | CI builds the image on a native ARM64 runner, scans it with Trivy and pushes it to GHCR as `sha-<short>` and `latest` |
-| Deploy | The server checks out `main`, pulls exactly that image and waits until the container is **healthy** (`docker compose up --wait`), then reloads Caddy |
-| Smoke test | CI fetches `https://branchlab.tech/version.json` and checks that the live commit equals the merged one |
+| Merge to `main` | CI builds both images (frontend + API) on a native ARM64 runner, scans them with Trivy, runs Playwright against them and pushes them to GHCR as `sha-<short>` and `latest` |
+| Deploy | The server checks out `main`, pulls exactly those images and waits until both containers are **healthy** (`docker compose up --wait`), then reloads Caddy |
+| Smoke test | CI fetches `https://branchlab.tech/version.json` and checks that the live commit equals the merged one, and that `/api/health` answers `ok` |
 | Release | Push a tag `vX.Y.Z` to publish the image as `X.Y.Z`. Update [`CHANGELOG.md`](CHANGELOG.md) first |
 | Roll back | **Actions → Rollback / Redeploy → Run workflow** with a tag like `sha-1a2b3c4` or `1.0.0` |
