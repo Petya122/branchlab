@@ -1,8 +1,13 @@
-# BranchLab application.
-# The reverse proxy (Caddy) lives in infra/caddy and reaches this container
-# over the shared external "proxy" network, so no host ports are published.
+# BranchLab application: frontend (nginx) + backend (API).
 #
-# Production: CI builds the image and the server only pulls it.
+#   Caddy ──proxy network──> branchlab (nginx :8080) ──backend network──> api (Express :3000) ──> SQLite (volume)
+#
+# The reverse proxy (Caddy) lives in infra/caddy and reaches the frontend over
+# the shared external "proxy" network. The API is ONLY on the internal
+# "backend" network: Caddy and the internet can't reach it directly, only
+# nginx forwards /api/* to it. No host ports are published.
+#
+# Production: CI builds both images and the server only pulls them.
 #   IMAGE_TAG is written to .env by the deploy job (e.g. IMAGE_TAG=sha-1a2b3c4).
 # Local:      docker network create proxy   (once)
 #             docker compose up -d --build
@@ -20,8 +25,31 @@ services:
       - com.getarcaneapp.arcane.update-check=false
     networks:
       - proxy
+      - backend
+
+  api:
+    image: ghcr.io/petya122/branchlab-api:${API_IMAGE_TAG:-${IMAGE_TAG:-latest}}
+    build:
+      context: ./server
+    container_name: branchlab_api
+    restart: unless-stopped
+    labels:
+      - com.getarcaneapp.arcane.updater=false
+      - com.getarcaneapp.arcane.update-check=false
+    volumes:
+      # Saved labs live here and survive restarts, deploys and image updates
+      - branchlab_data:/data
+    networks:
+      - backend
 
 networks:
   proxy:
     name: proxy
     external: true
+  backend:
+    name: branchlab_backend
+    internal: true
+
+volumes:
+  branchlab_data:
+    name: branchlab_data

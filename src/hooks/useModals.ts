@@ -9,8 +9,9 @@ export type ModalId =
   | 'trophies'
   | 'tutorial'
   | 'settings'
+  | 'labs'
 
-/** Only one modal can be open at a time, so a single id replaces 8 booleans. */
+/** Only one modal can be open at a time, so a single id replaces one boolean per dialog. */
 export function useModals(initial: ModalId | null = null) {
   const [openModalId, setOpenModalId] = useState<ModalId | null>(initial)
 

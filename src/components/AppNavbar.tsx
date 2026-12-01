@@ -1,6 +1,7 @@
 import React from 'react'
 import {
   Cpu,
+  FolderOpen,
   GitBranch,
   GitCommit,
   GitMerge,
@@ -154,6 +155,16 @@ export const AppNavbar: React.FC<AppNavbarProps> = ({
       >
         <HelpCircle size={14} />
         <span style={{ fontSize: '11px', fontWeight: '700' }}>Tour</span>
+      </button>
+
+      <button
+        className="action-btn btn-ghost"
+        style={{ padding: '7px 10px' }}
+        onClick={() => onOpenModal('labs')}
+        title="Open Saved Labs"
+        aria-label="Open Saved Labs"
+      >
+        <FolderOpen size={15} color="#38bdf8" />
       </button>
 
       <button

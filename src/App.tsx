@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import type { Trophy } from './utils/trophies'
 import { SCENARIOS, firstScenarioIndexFor } from './utils/scenarios'
 import { getInitialGitState } from './utils/gitEngine'
@@ -22,6 +22,8 @@ import { PullRequestModal } from './components/PullRequestModal'
 import { TrophyRoomModal } from './components/TrophyRoomModal'
 import { TutorialModal } from './components/TutorialModal'
 import { SettingsModal } from './components/SettingsModal'
+import { SavedLabsModal } from './components/SavedLabsModal'
+import { LabsApiError, labIdFromUrl, labsApi, type SavedLab } from './utils/labsApi'
 
 /** Startup terminal text and pipeline target, from the model the lab starts with. */
 function initialLab(model: BranchingModel) {
@@ -44,7 +46,8 @@ export const App: React.FC = () => {
   const [start] = useState(() => initialLab(settings.defaultModel))
   // Start with a challenge that matches the default branching model from Settings
   const [scenarioIndex, setScenarioIndex] = useState(() => firstScenarioIndexFor(settings.defaultModel))
-  const modals = useModals(shouldShowTutorial() ? 'tutorial' : null)
+  // Someone opening a share link came for that lab: don't cover it with the tour
+  const modals = useModals(shouldShowTutorial() && !labIdFromUrl() ? 'tutorial' : null)
   const { logs, log, clear } = useTerminalLog(start.logs)
 
   const onTrophyUnlocked = useCallback(
@@ -145,6 +148,35 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleOpenLab = (lab: SavedLab) => {
+    git.loadLab(lab.name, lab.state)
+    setView('lab')
+  }
+
+  // Share links: https://branchlab.tech/?lab=<id> opens that saved lab.
+  // Effect events always see the latest lab state but don't re-run the effect.
+  const onSharedLabLoaded = useEffectEvent(handleOpenLab)
+  const onSharedLabFailed = useEffectEvent((err: unknown) => {
+    setView('lab')
+    log(`[SAVED LABS] Could not open the shared lab: ${err instanceof LabsApiError ? err.message : 'unknown error'}`)
+  })
+  useEffect(() => {
+    const id = labIdFromUrl()
+    if (!id) return
+    let cancelled = false
+    labsApi
+      .get(id)
+      .then((lab) => !cancelled && onSharedLabLoaded(lab))
+      .catch((err: unknown) => !cancelled && onSharedLabFailed(err))
+      .finally(() => {
+        // Drop ?lab= so a reload doesn't throw away the work done since
+        if (!cancelled) window.history.replaceState(null, '', window.location.pathname)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const handleUpdateSettings = (next: SettingsState) => {
     setSettings(next)
     saveSettings(next)
@@ -244,6 +276,9 @@ export const App: React.FC = () => {
         <TrophyRoomModal isOpen trophyState={trophies.trophyState} onClose={modals.closeModal} />
       )}
       {modals.isOpen('tutorial') && <TutorialModal isOpen onClose={modals.closeModal} />}
+      {modals.isOpen('labs') && (
+        <SavedLabsModal isOpen gitState={git.gitState} onClose={modals.closeModal} onOpenLab={handleOpenLab} />
+      )}
       {modals.isOpen('settings') && (
         <SettingsModal
           isOpen

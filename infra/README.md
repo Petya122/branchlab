@@ -16,10 +16,10 @@ deploy job refuses to run while the server checkout has uncommitted changes.
 
 ```
 ~/branchlab/
-├── docker-compose.yml        BranchLab app (image from GHCR, no host ports)
-├── .env                      IMAGE_TAG=sha-xxxxxxx, written by infra/deploy.sh
+├── docker-compose.yml        BranchLab frontend + API (images from GHCR, no host ports)
+├── .env                      IMAGE_TAG / API_IMAGE_TAG, written by infra/deploy.sh
 └── infra/
-    ├── deploy.sh             Pull + start an image tag, update Arcane/tinyauth, reload Caddy
+    ├── deploy.sh             Pull + start an image tag (frontend + API), update Arcane/tinyauth, reload Caddy
     ├── host/
     │   └── setup-host.sh     OS-level setup: disk, fail2ban, auto-updates, Docker logs
     ├── caddy/
@@ -39,7 +39,7 @@ and are addressed by container name in the Caddyfile. No app publishes host port
 
 | Hostname | Upstream | Defined in |
 | :--- | :--- | :--- |
-| branchlab.tech, www.branchlab.tech | `branchlab:8080` (non-root nginx) | `docker-compose.yml` |
+| branchlab.tech, www.branchlab.tech | `branchlab:8080` (non-root nginx; `/api/*` → `api:3000` on the internal `branchlab_backend` network) | `docker-compose.yml` |
 | arcane.branchlab.tech | `arcane:3552` (behind tinyauth) | `infra/arcane/compose.yml` |
 | auth.branchlab.tech | `tinyauth:3000` (login page) | `infra/tinyauth/compose.yml` |
 | codeblue.branchlab.tech | `codeblue-backend:3001` | `~/codeblue` (separate project) |
@@ -106,13 +106,26 @@ Log out everywhere: `docker compose -f infra/tinyauth/compose.yml down -v && bas
 
 ```bash
 cd ~/branchlab
-docker compose ps                                   # app status (should be "healthy")
-docker compose logs -f                              # app logs
+docker compose ps                                   # frontend + API status (both "healthy")
+docker compose logs -f                              # frontend + API logs
+docker compose logs -f api                          # API only
+curl -s https://branchlab.tech/api/health           # API through Caddy + nginx
 docker logs -f caddy                                # proxy / certificate logs
 docker exec caddy caddy reload --config /etc/caddy/Caddyfile   # reload proxy config
 bash infra/deploy.sh sha-1a2b3c4                    # manual rollback (or use the Rollback workflow)
-cat .env                                            # which image tag is deployed
+cat .env                                            # which image tags are deployed
 docker system df && docker image prune -a           # disk usage / cleanup
+```
+
+### Saved labs data (API database)
+
+The API keeps its SQLite database in the Docker volume **`branchlab_data`** (`/data/labs.db` in
+the container). Deploys and image updates keep it; `docker compose down -v` or
+`docker volume rm branchlab_data` would delete every saved lab. Backup:
+
+```bash
+docker run --rm -v branchlab_data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/labs-$(date +%F).tgz -C /data .
 ```
 
 ## Host setup (`infra/host/setup-host.sh`)

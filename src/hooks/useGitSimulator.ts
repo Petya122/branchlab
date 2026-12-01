@@ -87,6 +87,20 @@ export function useGitSimulator(initialModel: BranchingModel, deps: GitSimulator
     if (newModel === 'trunk-based') triggerTrophy('trunk-pioneer')
   }
 
+  /** Replaces the whole lab with a saved one (Saved labs / share link). */
+  const loadLab = (name: string, state: GitGraphState) => {
+    setModel(state.model)
+    setGitState(state)
+    setSelectedCommit(null)
+    const head = state.commits.find((c) => c.id === state.headCommitId)
+    if (head) onNewHead(head.hash, head.message, state.activeBranch)
+    log(
+      `$ branchlab open "${name}"`,
+      `Loaded saved lab: ${state.commits.length} commits, ${Object.keys(state.branches).length} branches (${state.model.toUpperCase()}).`,
+      `Active branch: ${state.activeBranch}`
+    )
+  }
+
   const commit = (message: string, { echo = true }: ActionOptions = {}) => {
     if (isProtected(gitState.activeBranch)) {
       log(
@@ -209,6 +223,7 @@ export function useGitSimulator(initialModel: BranchingModel, deps: GitSimulator
     logLines,
     branchLines,
     changeModel,
+    loadLab,
     commit,
     createBranch: createNewBranch,
     checkout,

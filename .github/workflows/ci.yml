@@ -18,6 +18,7 @@ permissions:
 
 env:
   IMAGE: ghcr.io/petya122/branchlab
+  API_IMAGE: ghcr.io/petya122/branchlab-api
 
 jobs:
   validate-and-build:
@@ -90,9 +91,56 @@ jobs:
             -v "$PWD/infra/caddy/conf:/etc/caddy:ro" \
             caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
+  # Backend (server/): its own package, tests and Node version (the one in
+  # its Docker image). Runs in parallel with the frontend job.
+  api:
+    name: API Lint, Test & Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ⚙️ Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: 📦 Install Dependencies
+        run: npm ci
+
+      - name: 🔍 Lint (oxlint)
+        run: npm run lint -- --deny-warnings
+
+      - name: 🧠 TypeScript Typecheck
+        run: npm run typecheck
+
+      - name: 🧪 API Tests with Coverage (Vitest + supertest)
+        run: npm run test:coverage
+
+      - name: 📊 Coverage Summary
+        if: always()
+        run: |
+          [ -f coverage/coverage-summary.json ] || exit 0
+          node -e '
+            const t = require("./coverage/coverage-summary.json").total;
+            const row = (k) => `| ${k} | ${t[k].pct}% | ${t[k].covered}/${t[k].total} |`;
+            console.log(["### 📊 API test coverage", "| Metric | Coverage | Covered |", "| :-- | --: | --: |",
+              ...["statements", "branches", "functions", "lines"].map(row)].join("\n"));
+          ' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 🛡️ Dependency Audit (npm audit)
+        run: npm audit --audit-level=high
+
   docker-image:
     name: Docker Image
-    needs: validate-and-build
+    needs: [validate-and-build, api]
     # Native ARM64 runner: the OCI server is an Ampere ARM64 VM
     runs-on: ubuntu-24.04-arm
     # Normally ~3-4 min (build, Trivy, Playwright in 4 browser projects)
@@ -127,7 +175,19 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: 🐳 Build Image (for scanning)
+      # Same tags for the API, so one tag always means one matching pair
+      - name: 🏷️ Docker Metadata for the API
+        id: meta_api
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.API_IMAGE }}
+          tags: |
+            type=raw,value=${{ steps.vars.outputs.sha_tag }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: 🐳 Build Frontend Image (for scanning)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -140,27 +200,46 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: 🐳 Build API Image (for scanning)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: server
+          load: true
+          tags: branchlab-api:scan
+          build-args: |
+            APK_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
       # Runs the official multi-arch Trivy image (the trivy-action installer
       # fails to download its binary on ARM64 runners).
-      - name: 🔎 Trivy Vulnerability Scan
+      - name: 🔎 Trivy Vulnerability Scan (both images)
         run: |
-          docker run --rm \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$HOME/.cache/trivy:/root/.cache/trivy" \
-            aquasec/trivy:0.76.2 image \
-              --exit-code 1 --ignore-unfixed \
-              --pkg-types os,library --severity CRITICAL,HIGH \
-              --format table branchlab:scan
+          for image in branchlab:scan branchlab-api:scan; do
+            echo "::group::Trivy: $image"
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$HOME/.cache/trivy:/root/.cache/trivy" \
+              aquasec/trivy:0.76.2 image \
+                --exit-code 1 --ignore-unfixed \
+                --pkg-types os,library --severity CRITICAL,HIGH \
+                --format table "$image"
+            echo "::endgroup::"
+          done
 
-      # Browser tests against the exact image that will be pushed: real nginx,
-      # real security headers and CSP. Runs in the official multi-arch
+      # Browser tests against the exact images that will be pushed, wired like
+      # production: nginx (real headers and CSP) forwards /api to the API
+      # container on a private network. Runs in the official multi-arch
       # Playwright image whose version is read from package.json, so a
       # Dependabot bump of @playwright/test keeps browser and library in sync.
-      - name: 🎭 E2E Tests (Playwright against the image)
+      - name: 🎭 E2E Tests (Playwright -> nginx -> API -> SQLite)
         run: |
           PW_VERSION=$(jq -r '.devDependencies["@playwright/test"]' package.json)
-          docker run -d --name app -p 8080:8080 branchlab:scan
-          for i in $(seq 1 30); do curl -fs http://localhost:8080/ >/dev/null && break; sleep 1; done
+          docker network create e2e
+          docker run -d --name api --network e2e branchlab-api:scan
+          docker run -d --name app --network e2e -p 8080:8080 branchlab:scan
+          for i in $(seq 1 30); do curl -fs http://localhost:8080/api/health >/dev/null && break; sleep 1; done
+          curl -fsS http://localhost:8080/api/health
           docker run --rm --network host --ipc host \
             -v "$PWD:/work" -w /work \
             -e CI=true -e E2E_BASE_URL=http://localhost:8080 -e E2E_EXPECT_HEADERS=1 \
@@ -186,7 +265,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 📤 Push Image to GHCR
+      - name: 📤 Push Frontend Image to GHCR
         if: github.event_name == 'push'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -199,6 +278,18 @@ jobs:
             APP_VERSION=${{ steps.vars.outputs.app_version }}
             APK_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha
+
+      - name: 📤 Push API Image to GHCR
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: server
+          push: true
+          tags: ${{ steps.meta_api.outputs.tags }}
+          labels: ${{ steps.meta_api.outputs.labels }}
+          build-args: |
+            APK_CACHE_BUST=${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=api
 
   deploy:
     name: Deploy to Oracle Cloud
@@ -243,12 +334,17 @@ jobs:
             trap 'docker logout ghcr.io >/dev/null' EXIT
             bash infra/deploy.sh "$IMAGE_TAG"
 
-      - name: 🩺 Smoke Test (live version must match this commit)
+      - name: 🩺 Smoke Test (live version must match this commit, API must answer)
         run: |
           for i in $(seq 1 10); do
             if body=$(curl -fsS https://branchlab.tech/version.json) && echo "$body" | grep -q "$GITHUB_SHA"; then
               echo "✅ Live: $body"
-              exit 0
+              if api=$(curl -fsS https://branchlab.tech/api/health) && echo "$api" | grep -q '"ok"'; then
+                echo "✅ API: $api"
+                exit 0
+              fi
+              echo "::error::the frontend is live but /api/health answers: ${api:-nothing}"
+              exit 1
             fi
             echo "Attempt $i: not live yet (${body:-no response})"
             sleep 6
