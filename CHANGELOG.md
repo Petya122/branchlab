@@ -15,6 +15,13 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
   a `DEPENDABOT_AUTOMERGE_TOKEN` Dependabot secret (a merge made with the built-in token would
   not start the deploy).
 
+### Fixed
+- **Quick successive merges could leave an older commit live.** GitHub keeps only one waiting
+  deploy per concurrency group and a newer arrival replaces it, so when five Dependabot PRs were
+  merged within a minute, the deploy of the newest commit was replaced by an older one. Every
+  deploy now ships the newest `main` commit whose images are already built (never going back
+  behind it), checks out exactly that commit on the server, and the smoke test checks for it.
+
 ### Changed
 - **`API Lint, Test & Audit` is now a required check** of the `protect-main` ruleset. Before, a
   failing API job only skipped Docker Image, and GitHub counts a skipped required check as passed.

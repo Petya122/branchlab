@@ -303,22 +303,56 @@ jobs:
     environment:
       name: production
       url: https://branchlab.tech
+    # One deploy at a time. GitHub keeps only ONE waiting job per group and a newer
+    # arrival replaces it, so with several quick merges the waiting deploy of the
+    # newest commit can be replaced by an older one. The "pick" step below makes
+    # that harmless: every deploy ships the newest main commit that is built.
     concurrency:
       group: production
       cancel-in-progress: false
 
     steps:
+      # Walk main back from the tip and take the first commit whose two images are
+      # already in GHCR (images are pushed only after Trivy + E2E passed). This run's
+      # own commit is always built, so the walk stops there at the latest, and a
+      # deploy never goes back behind a newer commit that is already built.
+      - name: 🎯 Pick the newest built main commit
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+          built() {
+            docker manifest inspect "ghcr.io/petya122/branchlab:sha-${1::7}" >/dev/null 2>&1 &&
+            docker manifest inspect "ghcr.io/petya122/branchlab-api:sha-${1::7}" >/dev/null 2>&1
+          }
+          pick="$GITHUB_SHA"
+          for sha in $(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=30" --jq '.[].sha'); do
+            [ "$sha" = "$GITHUB_SHA" ] && break
+            if built "$sha"; then pick="$sha"; break; fi
+          done
+          docker logout ghcr.io >/dev/null
+          echo "sha=$pick" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${pick::7}" >> "$GITHUB_OUTPUT"
+          if [ "$pick" = "$GITHUB_SHA" ]; then
+            echo "Deploying this commit (${GITHUB_SHA::7})." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "main has moved on: deploying the newer, already built ${pick::7} instead of ${GITHUB_SHA::7}." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: 🌐 Deploy via SSH
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
-          IMAGE_TAG: ${{ needs.docker-image.outputs.sha_tag }}
+          DEPLOY_SHA: ${{ steps.pick.outputs.sha }}
+          IMAGE_TAG: ${{ steps.pick.outputs.tag }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN
+          envs: DEPLOY_SHA,IMAGE_TAG,GHCR_USER,GHCR_TOKEN
           script: |
             set -euo pipefail
             cd ~/branchlab
@@ -329,15 +363,18 @@ jobs:
               exit 1
             fi
             git fetch --prune origin
-            git checkout -B main origin/main
+            # Infra files (compose, Caddyfile) from exactly the commit whose images we deploy
+            git checkout -B main "$DEPLOY_SHA"
             echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
             trap 'docker logout ghcr.io >/dev/null' EXIT
             bash infra/deploy.sh "$IMAGE_TAG"
 
-      - name: 🩺 Smoke Test (live version must match this commit, API must answer)
+      - name: 🩺 Smoke Test (live version must match the deployed commit, API must answer)
+        env:
+          DEPLOY_SHA: ${{ steps.pick.outputs.sha }}
         run: |
           for i in $(seq 1 10); do
-            if body=$(curl -fsS https://branchlab.tech/version.json) && echo "$body" | grep -q "$GITHUB_SHA"; then
+            if body=$(curl -fsS https://branchlab.tech/version.json) && echo "$body" | grep -q "$DEPLOY_SHA"; then
               echo "✅ Live: $body"
               if api=$(curl -fsS https://branchlab.tech/api/health) && echo "$api" | grep -q '"ok"'; then
                 echo "✅ API: $api"
@@ -349,5 +386,5 @@ jobs:
             echo "Attempt $i: not live yet (${body:-no response})"
             sleep 6
           done
-          echo "::error::branchlab.tech is not serving commit $GITHUB_SHA"
+          echo "::error::branchlab.tech is not serving commit $DEPLOY_SHA"
           exit 1

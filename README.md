@@ -193,7 +193,7 @@ Arcane, tinyauth, which CI does not run) always wait for a human review.
 | Step | What happens |
 | :--- | :--- |
 | Merge to `main` | CI builds both images (frontend + API) on a native ARM64 runner, scans them with Trivy, runs Playwright against them and pushes them to GHCR as `sha-<short>` and `latest` |
-| Deploy | The server checks out `main`, pulls exactly those images and waits until both containers are **healthy** (`docker compose up --wait`), then reloads Caddy |
-| Smoke test | CI fetches `https://branchlab.tech/version.json` and checks that the live commit equals the merged one, and that `/api/health` answers `ok` |
+| Deploy | Ships the **newest `main` commit whose images are built** (so quick successive merges can never leave an older commit live). The server checks out that commit, pulls exactly those images and waits until both containers are **healthy** (`docker compose up --wait`), then reloads Caddy |
+| Smoke test | CI fetches `https://branchlab.tech/version.json` and checks that the live commit equals the deployed one, and that `/api/health` answers `ok` |
 | Release | Push a tag `vX.Y.Z` to publish the image as `X.Y.Z`. Update [`CHANGELOG.md`](CHANGELOG.md) first |
 | Roll back | **Actions → Rollback / Redeploy → Run workflow** with a tag like `sha-1a2b3c4` or `1.0.0` |
