@@ -170,7 +170,9 @@ in the course), so there is no CORS and the API has no public port. The API netw
 ### Branch workflow
 
 `main` is protected by a GitHub ruleset: no direct pushes, no force pushes, and every change
-arrives through a pull request whose **Lint, Test & Build** and **Docker Image** checks are green.
+arrives through a pull request whose **Lint, Test & Build**, **API Lint, Test & Audit** and
+**Docker Image** checks are green. (All three are required: a failing job only *skips* the jobs
+that depend on it, and GitHub would count a skipped required check as passed.)
 
 ```bash
 git switch -c feat/my-change
@@ -178,6 +180,13 @@ git switch -c feat/my-change
 git push -u origin feat/my-change
 # open a PR, wait for green checks, squash-merge -> automatic deploy
 ```
+
+**Dependency updates:** Dependabot opens weekly PRs (npm, GitHub Actions, Docker base images,
+infra compose files) after a cooldown of 3–14 days. Low-risk ones (every package a patch update,
+or a minor update of a dev-only package) are auto-merged by
+`.github/workflows/dependabot-auto-merge.yml`, but only after the same required checks pass, and
+the merge deploys like any other. Major updates, runtime minors and the infra images (Caddy,
+Arcane, tinyauth, which CI does not run) always wait for a human review.
 
 ### Deploy, verify, roll back
 

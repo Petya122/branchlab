@@ -4,7 +4,9 @@ version: 2
 # few days. Compromised packages (e.g. the 2025 npm supply-chain attacks) are
 # usually detected and unpublished within that window. Security updates for
 # known vulnerabilities are NOT delayed by the cooldown.
-# All updates are merged manually after CI passes (no auto-merge).
+# Low-risk updates (patch, or minor of a dev-only package; never /infra) are
+# auto-merged by .github/workflows/dependabot-auto-merge.yml once the required
+# checks pass. Everything else is reviewed and merged by hand.
 
 updates:
   # npm packages: minor + patch updates grouped into one weekly PR,
