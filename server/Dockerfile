@@ -2,13 +2,13 @@
 # Node (type stripping), so there is no compile step and no compiler in the image.
 
 # Stage 1: install production dependencies with npm
-FROM node:26.13.1-alpine3.24 AS deps
+FROM node:26.14.0-alpine3.24 AS deps
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 
 # Stage 2: runtime. Only node + our code + node_modules, no npm.
-FROM node:26.13.1-alpine3.24
+FROM node:26.14.0-alpine3.24
 
 LABEL org.opencontainers.image.source="https://github.com/Petya122/branchlab" \
       org.opencontainers.image.description="BranchLab API - saved labs (Express + SQLite)"
