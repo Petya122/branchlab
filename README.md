@@ -170,7 +170,9 @@ in the course), so there is no CORS and the API has no public port. The API netw
 ### Branch workflow
 
 `main` is protected by a GitHub ruleset: no direct pushes, no force pushes, and every change
-arrives through a pull request whose **Lint, Test & Build** and **Docker Image** checks are green.
+arrives through a pull request whose **Lint, Test & Build**, **API Lint, Test & Audit** and
+**Docker Image** checks are green. (All three are required: a failing job only *skips* the jobs
+that depend on it, and GitHub would count a skipped required check as passed.)
 
 ```bash
 git switch -c feat/my-change

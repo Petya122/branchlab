@@ -15,6 +15,10 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
   a `DEPENDABOT_AUTOMERGE_TOKEN` Dependabot secret (a merge made with the built-in token would
   not start the deploy).
 
+### Changed
+- **`API Lint, Test & Audit` is now a required check** of the `protect-main` ruleset. Before, a
+  failing API job only skipped Docker Image, and GitHub counts a skipped required check as passed.
+
 ## [1.7.0] - 2026-12-01
 
 BranchLab gets a backend: a REST API that saves labs on the server, with share links.
