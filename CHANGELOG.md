@@ -7,6 +7,14 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 
 ## [Unreleased]
 
+### Added
+- **Dependabot auto-merge** (`.github/workflows/dependabot-auto-merge.yml`): a Dependabot PR in
+  which every package is a patch update, or a minor update of a dev-only package, is merged
+  automatically once the required checks pass, and then deploys as usual. Majors, runtime minors
+  and the infra images (Caddy, Arcane, tinyauth) still need a human. Needs "Allow auto-merge" and
+  a `DEPENDABOT_AUTOMERGE_TOKEN` Dependabot secret (a merge made with the built-in token would
+  not start the deploy).
+
 ## [1.7.0] - 2026-12-01
 
 BranchLab gets a backend: a REST API that saves labs on the server, with share links.

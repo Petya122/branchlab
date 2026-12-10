@@ -1,0 +1,91 @@
+name: Dependabot auto-merge
+
+# Turns on GitHub auto-merge for low-risk Dependabot PRs. GitHub then merges the
+# PR only after the required checks of the `protect-main` ruleset pass (frontend
+# tests, API tests, Docker Image with Trivy + Playwright against both images).
+# If anything fails, the PR simply stays open for a human.
+#
+# Low risk = EVERY dependency in the PR is
+#   - a patch update (1.2.3 -> 1.2.4), or
+#   - a minor update of a dev-only package (Vitest, Playwright, oxlint, @types...),
+# and none of them is an infra image (/infra: Caddy, Arcane, tinyauth), because
+# CI does not run those; their updates (remember Arcane v3) are always reviewed.
+# Everything else (majors, runtime minors, base-image minors) waits for a human.
+#
+# Why a token secret: a merge done with the built-in GITHUB_TOKEN does not start
+# new workflow runs, so the merged update would never be deployed. The merge is
+# therefore enabled with DEPENDABOT_AUTOMERGE_TOKEN, a fine-grained token stored
+# as a *Dependabot* secret (Dependabot runs cannot read Actions secrets).
+#
+# Dependabot's cooldown (.github/dependabot.yml) still delays every update by
+# days, so freshly published (possibly compromised) releases are not taken.
+
+on: pull_request
+
+# The built-in token only reads; the merge itself uses the token secret above.
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  auto-merge:
+    name: Dependabot auto-merge
+    # Only Dependabot's own PRs in this repository (never forks)
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'Petya122/branchlab'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Also verifies that every commit in the PR was made by Dependabot
+      - name: Read update metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Decide (low risk or human review)
+        id: decide
+        shell: python
+        env:
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          import json, os
+
+          deps = json.loads(os.environ.get("DEPS") or "[]")
+
+          def verdict(d):
+              if (d.get("directory") or "").lstrip("/").startswith("infra"):
+                  return "review: infra image, not covered by CI"
+              kind, dep_type = d.get("updateType"), d.get("dependencyType")
+              if kind == "version-update:semver-patch":
+                  return "auto"
+              if kind == "version-update:semver-minor" and dep_type == "direct:development":
+                  return "auto"
+              return "review"
+
+          rows = [(d.get("dependencyName", "?"), d.get("updateType") or "unknown",
+                   d.get("dependencyType") or "-", verdict(d)) for d in deps]
+          auto = bool(rows) and all(r[3] == "auto" for r in rows)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"auto={'true' if auto else 'false'}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write("### " + ("Low risk: auto-merge once the required checks pass"
+                                if auto else "Needs a human review") + "\n\n")
+              s.write("| Package | Update | Type | Verdict |\n| :--- | :--- | :--- | :--- |\n")
+              for r in rows:
+                  s.write("| " + " | ".join(r) + " |\n")
+              if not rows:
+                  s.write("| (no dependency metadata) | | | review |\n")
+
+      - name: Enable auto-merge (squash)
+        if: steps.decide.outputs.auto == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DEPENDABOT_AUTOMERGE_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The DEPENDABOT_AUTOMERGE_TOKEN Dependabot secret is missing, so auto-merge stays off. Merge this PR by hand."
+            exit 1
+          fi
+          gh pr merge --auto --squash "$PR_URL"
+          echo "Auto-merge enabled: GitHub squash-merges this PR when the required checks are green, and the merge deploys as usual." >> "$GITHUB_STEP_SUMMARY"

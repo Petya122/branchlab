@@ -179,6 +179,13 @@ git push -u origin feat/my-change
 # open a PR, wait for green checks, squash-merge -> automatic deploy
 ```
 
+**Dependency updates:** Dependabot opens weekly PRs (npm, GitHub Actions, Docker base images,
+infra compose files) after a cooldown of 3–14 days. Low-risk ones (every package a patch update,
+or a minor update of a dev-only package) are auto-merged by
+`.github/workflows/dependabot-auto-merge.yml`, but only after the same required checks pass, and
+the merge deploys like any other. Major updates, runtime minors and the infra images (Caddy,
+Arcane, tinyauth, which CI does not run) always wait for a human review.
+
 ### Deploy, verify, roll back
 
 | Step | What happens |
